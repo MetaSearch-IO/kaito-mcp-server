@@ -266,3 +266,5 @@ KAITO_API_KEY=your-key npx @modelcontextprotocol/inspector node build/index.js
 ## License
 
 MIT
+
+<!-- ci baseline check; delete me -->
