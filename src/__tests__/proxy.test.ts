@@ -1,5 +1,13 @@
 import { ChildProcess, spawn } from "node:child_process";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { resolve } from "node:path";
+import { Server } from "@modelcontextprotocol/sdk/server/index.js";
+import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import {
+  GetPromptRequestSchema,
+  ListPromptsRequestSchema,
+} from "@modelcontextprotocol/sdk/types.js";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 const ENTRY = resolve(import.meta.dirname, "../../build/index.js");
@@ -17,10 +25,16 @@ function sendRequest(
   request: Record<string, unknown>,
 ): Promise<Record<string, unknown>> {
   return new Promise((resolve, reject) => {
-    const timeout = setTimeout(
-      () => reject(new Error("Timed out waiting for response")),
-      30_000,
-    );
+    const timeout = setTimeout(() => {
+      proc.stdout!.off("data", onData);
+      proc.off("exit", onExit);
+      reject(new Error("Timed out waiting for response"));
+    }, 30_000);
+    const onExit = (code: number | null) => {
+      clearTimeout(timeout);
+      proc.stdout!.off("data", onData);
+      reject(new Error(`Proxy exited before responding (code ${code})`));
+    };
 
     let buffer = "";
     const onData = (chunk: Buffer) => {
@@ -34,6 +48,7 @@ function sendRequest(
           if (parsed.id === request.id) {
             clearTimeout(timeout);
             proc.stdout!.off("data", onData);
+            proc.off("exit", onExit);
             resolve(parsed);
             return;
           }
@@ -45,6 +60,7 @@ function sendRequest(
       buffer = lines[lines.length - 1];
     };
     proc.stdout!.on("data", onData);
+    proc.once("exit", onExit);
     proc.stdin!.write(JSON.stringify(request) + "\n");
   });
 }
@@ -182,5 +198,119 @@ describe.skipIf(shouldSkip())("proxy integration", () => {
     });
     expect(sentimentRes.result).toBeDefined();
     expect((sentimentRes.result as any).content).toBeDefined();
+  });
+});
+
+describe("proxy prompt forwarding", () => {
+  it("forwards prompts/list cursor and prompts/get arguments over stdio and HTTP", async () => {
+    const received: Array<{ method: string; params: unknown }> = [];
+    const createRemoteServer = () => {
+      const server = new Server(
+        { name: "mock-kaito", version: "0.1.0" },
+        { capabilities: { prompts: {} } },
+      );
+      server.setRequestHandler(ListPromptsRequestSchema, (request) => {
+        received.push({ method: request.method, params: request.params });
+        return {
+          prompts: [{
+            name: "analyze_token",
+            description: "Analyze a token",
+            arguments: [{ name: "token", required: true }],
+          }],
+        };
+      });
+      server.setRequestHandler(GetPromptRequestSchema, (request) => {
+        received.push({ method: request.method, params: request.params });
+        return {
+          description: "Analyze a token",
+          messages: [{
+            role: "user" as const,
+            content: { type: "text" as const, text: `Analyze ${request.params.name}: ${request.params.arguments?.token}` },
+          }],
+        };
+      });
+      return server;
+    };
+    const httpServer = createServer((req, res) => {
+      if (req.method !== "POST") {
+        res.writeHead(405).end();
+        return;
+      }
+      void (async () => {
+        const server = createRemoteServer();
+        const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
+        await server.connect(transport);
+        await transport.handleRequest(req, res);
+        await server.close();
+      })().catch(() => res.writeHead(500).end());
+    });
+    await new Promise<void>((resolve, reject) => {
+      httpServer.once("error", reject);
+      httpServer.listen(0, "127.0.0.1", resolve);
+    });
+    const port = (httpServer.address() as AddressInfo).port;
+    const proc = spawn("node", [ENTRY], {
+      env: {
+        ...process.env,
+        KAITO_API_KEY: "test-key",
+        KAITO_MCP_URL: `http://127.0.0.1:${port}/mcp`,
+      },
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+
+    try {
+      const initRes = await sendRequest(proc, {
+        jsonrpc: "2.0",
+        id: 1,
+        method: "initialize",
+        params: {
+          protocolVersion: "2025-03-26",
+          capabilities: {},
+          clientInfo: { name: "test", version: "0.1.0" },
+        },
+      });
+      expect(initRes.result).toMatchObject({
+        capabilities: { prompts: {} },
+      });
+      proc.stdin!.write(
+        JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) + "\n",
+      );
+
+      const listRes = await sendRequest(proc, {
+        jsonrpc: "2.0",
+        id: 2,
+        method: "prompts/list",
+        params: { cursor: "page-2" },
+      });
+      expect(listRes.result).toEqual({
+        prompts: [{
+          name: "analyze_token",
+          description: "Analyze a token",
+          arguments: [{ name: "token", required: true }],
+        }],
+      });
+
+      const getRes = await sendRequest(proc, {
+        jsonrpc: "2.0",
+        id: 3,
+        method: "prompts/get",
+        params: { name: "analyze_token", arguments: { token: "BTC" } },
+      });
+      expect(getRes.result).toEqual({
+        description: "Analyze a token",
+        messages: [{
+          role: "user",
+          content: { type: "text", text: "Analyze analyze_token: BTC" },
+        }],
+      });
+      expect(received).toEqual([
+        { method: "prompts/list", params: { cursor: "page-2" } },
+        { method: "prompts/get", params: { name: "analyze_token", arguments: { token: "BTC" } } },
+      ]);
+    } finally {
+      proc.kill("SIGTERM");
+      httpServer.closeAllConnections();
+      await new Promise<void>((resolve) => httpServer.close(() => resolve()));
+    }
   });
 });

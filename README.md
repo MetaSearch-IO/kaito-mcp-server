@@ -4,7 +4,9 @@
 [![CI](https://github.com/MetaSearch-IO/kaito-mcp-server/actions/workflows/ci.yml/badge.svg)](https://github.com/MetaSearch-IO/kaito-mcp-server/actions/workflows/ci.yml)
 [![license](https://img.shields.io/npm/l/kaito-mcp-server)](./LICENSE)
 
-MCP proxy for [Kaito AI](https://kaito.ai) crypto market intelligence API. Provides crypto market intelligence tools, reference resources, and prompt templates for sentiment analysis, mindshare tracking, social intelligence, and more.
+MCP proxy for the [Kaito AI](https://kaito.ai) crypto market intelligence API.
+It provides tools and prompt templates for sentiment analysis, mindshare
+tracking, social intelligence, and more.
 
 ## Getting Started
 
@@ -221,12 +223,12 @@ See the [kaito-skills README](https://github.com/MetaSearch-IO/kaito-skills#gett
 |------|-------------|
 | `kaito_events` | Upcoming catalyst events for a token, with filtering by event type, source, and date range |
 
-## Resources
+## Reference Data
 
-| Resource | URI | Description |
-|----------|-----|-------------|
-| Tokens | `kaito://tokens` | All supported token values, symbols, and project names (no auth required) |
-| Narratives | `kaito://narratives` | All supported narrative IDs (no auth required) |
+Use `kaito_entities` and `kaito_narratives` to list or search supported token
+and narrative identifiers. The hosted MCP endpoint does not currently expose
+the `kaito://tokens` and `kaito://narratives` resources from the former
+standalone server.
 
 ## Prompt Templates
 
@@ -237,6 +239,42 @@ See the [kaito-skills README](https://github.com/MetaSearch-IO/kaito-skills#gett
 | `discover_trending` | Trending discovery: mindshare arena rankings, delta movers, smart account signals, narrative shifts, and deep-dive search per top gainer |
 | `social_listening` | Full social analysis: key discussions, sentiment, mentions, engagement, KOL mindshare, smart followers, and optional competitor comparison |
 | `watchlist_portfolio` | Monitor developments, upcoming catalysts, and key narratives across a set of tokens with mindshare, sentiment, and events |
+
+Clients with MCP prompt support can list these templates with `prompts/list`
+and retrieve one with `prompts/get`. For example, this JSON-RPC request
+retrieves instructions for analyzing BTC over seven days:
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "method": "prompts/get",
+  "params": {
+    "name": "analyze_token",
+    "arguments": { "token": "BTC", "duration": "7d" }
+  }
+}
+```
+
+The response contains prompt messages for the client to use. To call a tool
+directly, send `tools/call`. For example, this request gets smart-following
+market signals for organizations, sorted by follower change:
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 2,
+  "method": "tools/call",
+  "params": {
+    "name": "kaito_smart_following_market",
+    "arguments": {
+      "duration": "7d",
+      "sort_by": "followers_change",
+      "user_tag_individual_or_organization": "Organization"
+    }
+  }
+}
+```
 
 ## Development
 
@@ -249,13 +287,19 @@ npm run build
 
 ### Testing
 
-Integration tests hit the real Kaito API via the proxy:
+The local prompt-forwarding integration test runs without a Kaito API key:
+
+```bash
+npm run build && npm test
+```
+
+To also run the live API integration tests:
 
 ```bash
 KAITO_API_KEY=your-key npm test
 ```
 
-Tests are skipped if `KAITO_API_KEY` is not set.
+The live API tests are skipped if `KAITO_API_KEY` is not set.
 
 ### MCP Inspector
 
